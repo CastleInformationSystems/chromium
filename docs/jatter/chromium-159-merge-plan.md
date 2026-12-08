@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status: plan only; all open questions answered 2026-12-08 (section 6). Nothing on `main` has changed. To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status: Phases 0 and 1 done (2026-12-08). Phase 2 (the merge) is next. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -8,7 +8,7 @@ Paths are relative to `src/`.
 ## Summary
 
 - **Approach:** a real `git merge` of upstream 159 into `main`, with Jatter's exact upstream build (147.0.7727.15) as the merge base. That base comes from one "synthetic" upstream commit (section 2.1). It cuts the conflicts from 2,083 to 540, and it stops changes that exist only on the 147 release branch from leaking into 159.
-- **Mechanical work:** 345 of the 540 conflicts are translation files (about 10,100 hunks), and 13 more are string sources (241 hunks). They are all branding, and a script resolves them (Phase 1).
+- **Mechanical work:** 345 of the 540 conflicts are translation files (about 10,100 hunks), and 13 more are string sources (241 hunks). They are almost all branding. `tools/jatter/rebrand_strings.py` (Phase 1) merges them and leaves 17 real conflicts in 4 files.
 - **Real work:**
   - 182 code and build files with 252 conflict hunks.
   - 28 files that Jatter patched and upstream deleted or moved. Their hooks must be ported, not dropped.
@@ -82,6 +82,10 @@ A second checkout keeps the M147 checkout usable for hotfixes and ongoing work:
 
 Exit: the second checkout exists, and the hotfix branch is pushed.
 
+**Done 2026-12-08** (steps 2 and 3; step 1 is for the team):
+- `jatter-m147-release` is pushed at `a50951f0074c1`, the last pushed `main`. The plan commit is docs only, so it was left out.
+- The second checkout is `~/SourceCode/jatter/chromium-m159/src`, a `git worktree` on branch `jatter-m159-merge`, next to a copy of `.gclient`. It took 1 minute and 5.1 GB.
+
 ### Phase 1: branding script, before the merge
 
 Write `tools/jatter/rebrand_strings.py`. It rewrites upstream string files (`.grd`, `.grdp`, `.xtb`) into Jatter's branding.
@@ -102,12 +106,33 @@ The script must run over every string file in the rebranded directories, not onl
 
 Exit: the script reproduces M147's branding from upstream 147.
 
+**Done 2026-12-08: `tools/jatter/rebrand_strings.py`.** What building it showed:
+- **Translations are pure rules.** The rules are per file family:
+  - `Chromium`→`Jatter` for desktop and components.
+  - Also `Chrome`→`Jatter` as a substring for Android translations. That rule turns `ChromeOS` into `JatterOS`, as M147 already does.
+  - `Google Password Manager`→`Password Manager` and `Google services`→`Services` for iOS.
+
+  `check` passes: all 486 `.xtb` files in those families at 147.0.7727.15 reproduce `main` exactly, including the 139 that `main` never changed.
+- **Sources are not.** 15 of the 18 `.grd`/`.grdp` files carry hand curation that no rule reproduces: `check` counts about 2,450 added or removed lines. Examples: "sent to Google" becomes "sent to Jatter" in some messages and loses the name in others, and "Google Account" becomes "Account". Some of that M147 curation is broken. For example, `IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_MENU_OPTION` reads "Get image descriptions from" with nothing after it.
+- **So the script merges.** It applies the rules to both upstream sides. It then learns the curation per message (rebranded 147 message → Jatter's message) and applies that to both sides. Matching ignores whitespace, because 159 re-indented `settings_strings.grdp`. Last, `git merge-file` merges Jatter's file onto the two sides. Curated messages that upstream left alone or moved need no merging, and deleted ones just go away. A conflict remains only where upstream changed a message Jatter had curated, and it shows all three versions.
+- **The scope is an explicit list, not directories.** M147 left 559 string files that mention Chromium unbranded (not counting Google Chrome's own files and grit test data), for example the translations of `generated_resources.grd` and `components_strings.grd`. Widening that is a branding decision, not part of this merge. The script reports Jatter-branded messages that moved into an unmanaged file. That is how it found the new `extensions/strings/extensions_chromium_strings.grdp`, which now holds five extension-install messages from `chromium_strings.grd`. That file is in the list now.
+- **Translations don't reach rebranded messages (pre-existing).** Grit keys a translation by a fingerprint of the English source text. Once Jatter edits that text, the `.xtb` entry never matches, and grit falls back to English (`fallback_to_english="true"`). In `chromium_strings.grd`, none of the 389 simple messages that mention Jatter has a German translation. So non-English users of M147 see English for every rebranded string. The fix would be for the script to also re-key `.xtb` entries under the new fingerprints. That is a follow-up, not part of this merge.
+
+Dry run of 147.0.7727.15 → 159.0.8154.58 (`merge --base 6b5a1b80ccc1e --ours a50951f0074c1 --theirs 159.0.8154.58 --dry-run DIR`):
+- 499 files merge cleanly, including every translation, and all of them parse as XML.
+- 4 files keep 17 conflicts, one per curated message that upstream changed: `generated_resources.grd` (3), `settings_strings.grdp` (6), `android_chrome_strings.grd` (5) and `autofill_strings.grdp` (3).
+- `components/privacy_sandbox_chrome_strings.grdp` was deleted upstream. None of its 685 messages exists anywhere in 159, so nothing needs porting.
+- `report` lists 117 new or changed upstream messages that still say Google or Chrome in files where M147 removed them. Most are in `generated_resources.grd` (63), `android_chrome_strings.grd` (27) and `settings_strings.grdp` (24). They need curating by hand.
+
 ### Phase 2: the merge itself (textual)
 
 Run the commands in section 2.1 on `jatter-m159-merge`, then resolve conflicts in this order:
 
-1. **345 `.xtb` translation files** (about 10,100 hunks): take 159's version (`git checkout --theirs -- <files>`), then run the script. Resolve none of them by hand.
-2. **13 `.grd`/`.grdp` string sources** (241 hunks): take 159's version and run the script. Then re-add Jatter's non-branding edits. Comparing `main` with "script applied to upstream 147" lists those edits.
+1. **Strings: translations and sources** (345 + 13 conflicted files, about 10,340 hunks). Run `python3 tools/jatter/rebrand_strings.py merge --stage`. It reads `HEAD`, `MERGE_HEAD` and their merge base, so run it while the merge is in progress. It rewrites every managed string file, including ones git merged cleanly, so new upstream text gets branded too.
+   - Resolve the 17 conflicts it leaves: write the new upstream text in Jatter's style.
+   - `git rm components/privacy_sandbox_chrome_strings.grdp`.
+   - Curate the 117 messages that `python3 tools/jatter/rebrand_strings.py report` lists. It lists only messages that differ from `HEAD`.
+   - While curating, consider fixing the broken M147 curation (Phase 1 notes).
 3. **Branding assets** (4 binary files and 2 icon manifests in conflict): keep Jatter's versions. 159 also adds two Windows icons that won't conflict but would ship Chromium artwork: `chrome/app/theme/chromium/win/isolated.ico` and `omnibox_everywhere.ico`. Both need Jatter artwork.
 4. **`chrome/VERSION`**: `159.111.8154.58`, meaning `MAJOR=159`, `MINOR=111`, `BUILD=8154`, `PATCH=58` (decided, Q2). The catch-up merge in Phase 6 sets `PATCH` to that upstream patch. `build/util/android_chrome_version.py` also conflicts: keep Jatter's customization.
 5. **Code and build conflicts** (182 files, 252 hunks). The split by platform, for all 195 non-translation conflicts including string sources:
